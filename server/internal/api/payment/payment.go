@@ -534,7 +534,7 @@ func RenewOrder(c *gin.Context) {
 	}
 
 	price := cyclePrice(product, req.BillingCycle)
-	if price <= 0 {
+	if price <= 0 && !product.AllowFree {
 		response.Error(c, 400, "该计费周期不可续费")
 		return
 	}
@@ -563,6 +563,22 @@ func RenewOrder(c *gin.Context) {
 
 	if err := db.DB.Create(&renew).Error; err != nil {
 		response.Error(c, 500, "创建续费订单失败")
+		return
+	}
+
+	// 0 元续费（免费产品）：直接标记已支付并触发续费处理，与 0 元下单口径一致
+	if renew.Amount <= 0 {
+		now := time.Now()
+		renew.Status = "paid"
+		renew.TradeNo = "FREE"
+		renew.PaidAt = &now
+		db.DB.Save(&renew)
+		go func(id uint) {
+			if err := service.ProvisionOrder(id); err != nil {
+				logger.Error("0元续费单处理失败: %v", err)
+			}
+		}(renew.ID)
+		response.Success(c, gin.H{"order": renew})
 		return
 	}
 
